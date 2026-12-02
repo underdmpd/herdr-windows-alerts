@@ -1,0 +1,10 @@
+{
+  "name": "toast-alerts",
+  "version": "1.0.0",
+  "title": "Toast (Alert Mode Aware)",
+  "place": "none",
+  "cloned_from": {
+    "mod": "toast",
+    "version": "0.1.18"
+  }
+}

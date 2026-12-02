@@ -1,0 +1,10 @@
+{
+  "name": "workspace-status-pm",
+  "version": "1.0.0",
+  "title": "Workspace Status (Alerts Switch)",
+  "place": "none",
+  "cloned_from": {
+    "mod": "workspace-status",
+    "version": "0.1.18"
+  }
+}
