@@ -18,6 +18,7 @@ if (Test-Path $LayoutFile) {
   function Restore-Tree($node) {
     if ($null -eq $node) { return }
     if ($node.PSObject.Properties['content'] -and $null -ne $node.content -and $node.content.PSObject.Properties['mod']) {
+      if ($node.content.mod -eq "sheet-tabs-alerts") { $node.content.mod = "sheet-tabs" }
       if ($node.content.mod -eq "workspace-status-pm") { $node.content.mod = "workspace-status" }
     }
     if ($node.PSObject.Properties['children'] -and $null -ne $node.children) {
@@ -55,7 +56,7 @@ foreach ($regKey in @("HKCU:\Software\Classes\herdr-alert", "HKCU:\Software\Clas
   }
 }
 
-foreach ($m in @("win-alerts", "toast-alerts", "workspace-status-pm")) {
+foreach ($m in @("win-alerts", "toast-alerts", "sheet-tabs-alerts", "workspace-status-pm")) {
   $dir = Join-Path $AppHome "mods\$m"
   if (Test-Path $dir) {
     Remove-Item $dir -Recurse -Force

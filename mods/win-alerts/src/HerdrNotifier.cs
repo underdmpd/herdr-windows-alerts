@@ -572,26 +572,26 @@ namespace HerdrNotifier
                 StartPosition = FormStartPosition.Manual;
                 DoubleBuffered = true;
                 BackColor = Color.FromArgb(28, 30, 40);
-                // Logical DIP size (450 x 162) scaled cleanly to actual monitor DPI!
-                Width = S(450);
-                Height = S(string.IsNullOrEmpty(tab) ? 136 : 162);
+                // Larger logical DIP size (580 x 214) scaled cleanly to primary monitor DPI!
+                Width = S(580);
+                Height = S(string.IsNullOrEmpty(tab) ? 178 : 214);
                 Cursor = Cursors.Hand;
                 Opacity = 0.0;
 
                 // Apply DPI-scaled rounded corners region
-                SetRoundedRegion(S(14));
+                SetRoundedRegion(S(16));
 
                 Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                int margin = S(20);
-                int gap = S(12);
+                int margin = S(24);
+                int gap = S(14);
                 int slot = AcquireSlot();
                 int x = wa.Right - Width - margin;
                 _targetY = wa.Bottom - Height - margin - slot * (Height + gap);
                 if (_targetY < wa.Top + margin) _targetY = wa.Top + margin;
-                Location = new Point(x, _targetY + S(22));
+                Location = new Point(x, _targetY + S(26));
 
-                int closeSize = S(26);
-                _closeRect = new Rectangle(Width - closeSize - S(12), S(12), closeSize, closeSize);
+                int closeSize = S(32);
+                _closeRect = new Rectangle(Width - closeSize - S(14), S(14), closeSize, closeSize);
 
                 int stepY = Math.Max(3, S(4));
                 _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
@@ -749,12 +749,12 @@ namespace HerdrNotifier
                 // Left accent bar
                 using (SolidBrush ab = new SolidBrush(accent))
                 {
-                    g.FillRectangle(ab, 0, 0, S(5), Height);
+                    g.FillRectangle(ab, 0, 0, S(6), Height);
                 }
 
                 // Subtle rounded outer border
                 int borderInset = Math.Max(1, S(1));
-                int arcD = S(26);
+                int arcD = S(30);
                 using (Pen pen = new Pen(border, Math.Max(1.5f, 1.5f * _scale)))
                 using (GraphicsPath path = new GraphicsPath())
                 {
@@ -767,23 +767,23 @@ namespace HerdrNotifier
                 }
 
                 // App icon
-                int textLeft = S(18);
+                int textLeft = S(22);
                 if (_iconImg != null)
                 {
-                    int iconSize = S(34);
-                    g.DrawImage(_iconImg, new Rectangle(S(16), S(18), iconSize, iconSize));
-                    textLeft = S(60);
+                    int iconSize = S(44);
+                    g.DrawImage(_iconImg, new Rectangle(S(20), S(22), iconSize, iconSize));
+                    textLeft = S(76);
                 }
 
-                int rightPad = S(46);
-                int textWidth = Math.Max(S(120), Width - textLeft - rightPad);
-                int y = S(14);
+                int rightPad = S(54);
+                int textWidth = Math.Max(S(160), Width - textLeft - rightPad);
+                int y = S(18);
 
                 // Use GraphicsUnit.Pixel multiplied by DPI scale so fonts always scale
                 // 1:1 with the window on 125%/150%/175%/200% displays.
-                using (Font fTitle = new Font("Microsoft YaHei UI", S(19), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fTitle = new Font("Microsoft YaHei UI", S(24), FontStyle.Bold, GraphicsUnit.Pixel))
                 {
-                    int titleH = S(30);
+                    int titleH = S(36);
                     TextRenderer.DrawText(
                         g,
                         _title,
@@ -791,14 +791,14 @@ namespace HerdrNotifier
                         new Rectangle(textLeft, y, textWidth, titleH),
                         Color.FromArgb(245, 247, 252),
                         TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-                    y += titleH + S(3);
+                    y += titleH + S(4);
                 }
 
                 if (!string.IsNullOrEmpty(_tab))
                 {
-                    using (Font fTab = new Font("Microsoft YaHei UI", S(15), FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Font fTab = new Font("Microsoft YaHei UI", S(19), FontStyle.Bold, GraphicsUnit.Pixel))
                     {
-                        int tabH = S(24);
+                        int tabH = S(30);
                         TextRenderer.DrawText(
                             g,
                             _tab,
@@ -806,36 +806,36 @@ namespace HerdrNotifier
                             new Rectangle(textLeft, y, textWidth, tabH),
                             accent,
                             TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-                        y += tabH + S(5);
+                        y += tabH + S(6);
                     }
                 }
 
-                int footerH = S(24);
+                int footerH = S(28);
                 if (!string.IsNullOrEmpty(_message))
                 {
-                    using (Font fMsg = new Font("Microsoft YaHei UI", S(14.5f), FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font fMsg = new Font("Microsoft YaHei UI", S(18), FontStyle.Regular, GraphicsUnit.Pixel))
                     {
-                        int msgH = Math.Max(S(32), Height - y - footerH - S(8));
+                        int msgH = Math.Max(S(46), Height - y - footerH - S(10));
                         TextRenderer.DrawText(
                             g,
                             _message,
                             fMsg,
-                            new Rectangle(textLeft, y, Width - textLeft - S(18), msgH),
-                            Color.FromArgb(212, 218, 234),
+                            new Rectangle(textLeft, y, Width - textLeft - S(22), msgH),
+                            Color.FromArgb(218, 224, 240),
                             TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                     }
                 }
 
                 // Bottom-right subtle action cue
-                using (Font fHint = new Font("Microsoft YaHei UI", S(12.5f), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fHint = new Font("Microsoft YaHei UI", S(15), FontStyle.Regular, GraphicsUnit.Pixel))
                 {
-                    Rectangle hintRect = new Rectangle(textLeft, Height - footerH - S(8), Width - textLeft - S(16), footerH);
+                    Rectangle hintRect = new Rectangle(textLeft, Height - footerH - S(10), Width - textLeft - S(20), footerH);
                     TextRenderer.DrawText(
                         g,
                         _hovered ? "点击立即跳回 Herdr 对应 Tab ↗" : "点击跳回 Herdr ↗",
                         fHint,
                         hintRect,
-                        _hovered ? accent : Color.FromArgb(146, 154, 178),
+                        _hovered ? accent : Color.FromArgb(156, 164, 188),
                         TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 }
 
@@ -847,14 +847,14 @@ namespace HerdrNotifier
                         g.FillEllipse(cb, _closeRect);
                     }
                 }
-                using (Font fClose = new Font("Segoe UI", S(18), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fClose = new Font("Segoe UI", S(22), FontStyle.Bold, GraphicsUnit.Pixel))
                 {
                     TextRenderer.DrawText(
                         g,
                         "×",
                         fClose,
                         _closeRect,
-                        _closeHover ? Color.White : Color.FromArgb(164, 172, 194),
+                        _closeHover ? Color.White : Color.FromArgb(168, 176, 198),
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
             }

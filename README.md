@@ -6,7 +6,7 @@
 
 **为 Windows 11 Herdr Desktop 打造的原生桌面任务完成/确认提醒插件：即使 Herdr 最小化或在后台运行，Agent 一完成或等待确认立刻在右下角弹窗，点击通知一键恢复 Herdr 并直达对应 Tab；支持勿扰模式自动浮窗兜底与 3 态弹窗/音效同步切换。**
 
-[![Herdr Desktop](https://img.shields.io/badge/Herdr_Desktop-0.1.18+-5b8def?style=flat-square)](https://herdr.dev)
+[![Herdr Desktop](https://img.shields.io/badge/Herdr_Desktop-0.1.20+-5b8def?style=flat-square)](https://herdr.dev)
 [![Platform](https://img.shields.io/badge/Platform-Windows_10_%2F_11-0078d4?style=flat-square)](#install--一键安装)
 [![Zero Dependencies](https://img.shields.io/badge/Build-Zero_SDK_Needed_(Built--in_csc.exe)-3fae6a?style=flat-square)](#how-it-works--原理解析)
 [![No Admin](https://img.shields.io/badge/Privileges-No_Admin_Required_(HKCU)-8b7cf6?style=flat-square)](#install--一键安装)
@@ -28,10 +28,10 @@ By default, Herdr Desktop only shows notifications **inside the Herdr window**. 
 
 | Pain Point | How `herdr-windows-alerts` Solves It |
 |---|---|
-| Miss agent completions when Herdr is minimized or covered | Polls agent states every 500ms even while minimized; pops a desktop alert with the agent's **last question or reply snippet** (`hc read --lines 80`, English & CJK) |
+| Miss agent completions when Herdr is minimized or covered | **Event-driven (zero polling while visible)** via Herdr reactive `render()` + `toast-alerts` push signals, with an automatic low-frequency fallback timer only while minimized with active agents; pops a large desktop alert with the agent's **last question or reply snippet** (`hc read --lines 80`, English & CJK) |
 | Clicking notification doesn't open the right Tab | Registers `herdr-alert://` (user-level `HKCU`, no admin): clicking **restores Herdr from minimized, brings it to the foreground, and jumps directly to that agent's Space, Tab & Pane** |
-| Windows 11 **Do Not Disturb / Focus Assist** silently hides Toast banners | Detects live Windows Quiet Hours (`WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`) and automatically displays a **DPI-scaled, non-focus-stealing (`WS_EX_NOACTIVATE`) bottom-right card** while still recording the toast in Notification Center |
-| Duplicate popups & out-of-sync double chimes (in-app + Windows) | Includes **`toast-alerts`** + bottom status bar **3-Mode Switch (`Windows桌面` / `智能` / `软件内`)** and **`音效: 开 / 静`** — automatically syncs `settings.json` so Windows popups play native Windows sounds at 0ms sync and never double-chime |
+| Windows 11 **Do Not Disturb / Focus Assist** or virtual displays silently swallow Toast banners | Displays a **large DPI-scaled (`580 × 214` DIP), high-contrast, non-focus-stealing (`WS_EX_NOACTIVATE`) primary-screen bottom-right card** by default (`popup: "always"`) while still silently recording the toast in Windows Notification Center |
+| Duplicate popups & out-of-sync double chimes (in-app + Windows) | Includes **`toast-alerts`** + compact top-right **Sheet UI toggle pills (`桌面` / `智能` / `内置` & `音开` / `静音`)** (plus legacy `workspace-status-pm` for `0.1.18`) — automatically syncs `settings.json` so Windows popups play native Windows sounds at 0ms sync and never double-chime |
 
 ---
 
@@ -46,7 +46,7 @@ cd herdr-windows-alerts
 ```
 
 What `install.ps1` does automatically (no UAC / no admin rights / no Visual Studio or .NET SDK needed):
-1. Installs `win-alerts`, `toast-alerts`, and `workspace-status-pm` into `%USERPROFILE%\.config\herdr-app\mods\`.
+1. Installs `win-alerts`, `toast-alerts`, `sheet-tabs-alerts` (for `0.1.20+` Sheet UI), and `workspace-status-pm` (for legacy `0.1.18` layouts) into `%USERPROFILE%\.config\herdr-app\mods\`.
 2. Compiles `mods/win-alerts/src/HerdrNotifier.cs` locally (~25 KB WinExe, zero console flash) using Windows' built-in `.NET Framework 4 csc.exe`.
 3. Registers `HKCU\Software\Classes\herdr-alert` (click-to-focus URI handler) and `HKCU\Software\Classes\AppUserModelId\Herdr.Desktop.Alerts` (clean Notification Center app identity with Herdr's icon).
 4. Incrementally merges into your personal layout (`layouts/workspace.json`) without overwriting other mods.
@@ -60,7 +60,7 @@ What `install.ps1` does automatically (no UAC / no admin rights / no Visual Stud
 
 ## Notification Modes & Audio Sync / 3 态弹窗与音效同步
 
-Click the status-bar pills at the bottom-right of Herdr (or press `Ctrl+P` → `Alerts:`) to switch anytime — persisted automatically across restarts:
+Click the compact toggle pills in the top-right tab bar on Herdr `0.1.20+` (`桌面` / `智能` / `内置` & `音开` / `静音`), the bottom status bar on `0.1.18`, or press `Ctrl+P` → `Alerts:` to switch anytime — persisted automatically across restarts:
 
 | Mode Pill | Popup Location | Sound Source (0ms Sync, Zero Double-Chime) | `settings.json` Built-in Sound |
 |---|---|---|---|
@@ -77,16 +77,17 @@ Click the status-bar pills at the bottom-right of Herdr (or press `Ctrl+P` → `
 Agent status changes (working → done / blocked) while you're not looking at that Tab
    │
    ▼
-win-alerts (invisible 0×0 floating mod, 500ms poll even while minimized)
+win-alerts (invisible 0×0 floating mod — event-driven in render() + toast-alerts push, 0 polling while visible;
+            on-demand 1000ms fallback ONLY while minimized with running agents)
    ├─ Extracts last question (? / ？) or reply snippet via `hc read <addr> --lines 80`
    ├─ Writes UTF-8 JSON payload to appHome (never inside mods/)
    └─ Calls HerdrNotifier.exe post <payload.json>
          │
-         ├─► Posts to Windows 11 Notification Center (WinRT ToastNotificationManager)
+         ├─► Posts to Windows 11 Notification Center (WinRT ToastNotificationManager, silent when card is shown)
          │   with launch="herdr-alert://focus?terminal=...&pane=...&tab=..."
          │
-         └─► If Windows Do Not Disturb is active (popup="auto"):
-             spawns DPI-aware WS_EX_NOACTIVATE bottom-right dark card + plays Windows WAV in OnShown()
+         └─► Spawns large DPI-aware WS_EX_NOACTIVATE primary-screen bottom-right dark card (`580×214` DIP)
+             + plays native Windows WAV in OnShown() at 0ms audio-visual sync (popup="always" | "auto" | "off")
                                       │
                              [ User clicks card or Toast ]
                                       │
@@ -106,18 +107,18 @@ win-alerts (invisible 0×0 floating mod, 500ms poll even while minimized)
   "mode": "windows",
   "alerts": { "blocked": true, "done": true },
   "sound": true,
-  "popup": "auto",
-  "durationMs": 9000
+  "popup": "always",
+  "durationMs": 10000
 }
 ```
 
 | Key | Values | Description |
 |---|---|---|
-| `mode` | `"windows"` \| `"smart"` \| `"inapp"` | Initial alert mode (status bar clicks override & persist) |
+| `mode` | `"windows"` \| `"smart"` \| `"inapp"` | Initial alert mode (top-bar / status-bar clicks override & persist) |
 | `alerts.blocked` / `done` | `true` \| `false` | Enable/disable notifications per status |
-| `sound` | `true` \| `false` | Master sound switch (status bar `音效` pill overrides & persists) |
-| `popup` | `"auto"` \| `"always"` \| `"off"` | `"auto"` shows desktop floating card when Windows DND hides Toast banners; `"always"` always uses desktop card; `"off"` uses Windows Notification Center only |
-| `durationMs` | number (ms, default `9000`) | Auto-dismiss timer for the desktop popup card (pauses while hovered) |
+| `sound` | `true` \| `false` | Master sound switch (`音开 / 静音` pill overrides & persists) |
+| `popup` | `"always"` \| `"auto"` \| `"off"` | `"always"` (default) always shows the large primary-screen floating card while keeping Action Center silent; `"auto"` shows card only when Windows DND hides Toast banners; `"off"` uses Windows Notification Center only |
+| `durationMs` | number (ms, default `10000`) | Auto-dismiss timer for the desktop popup card (pauses while hovered) |
 
 ---
 
@@ -138,9 +139,10 @@ win-alerts (invisible 0×0 floating mod, 500ms poll even while minimized)
 
 | Mod | Version | Role |
 |---|---|---|
-| `mods/win-alerts` | `1.3.0` | Invisible root `floating` agent watcher, CJK/English snippet extractor (`words.js`), mode & audio sync, and native C# `src/HerdrNotifier.cs` |
-| `mods/toast-alerts` | `1.0.0` (`cloned_from: toast 0.1.18`) | Suppresses duplicate in-app `agent.focus` toasts based on active mode while keeping error/save/login notices visible |
-| `mods/workspace-status-pm` | `1.0.0` (`cloned_from: workspace-status 0.1.18`) | Bottom status bar pills for one-click mode (`Windows桌面 / 智能 / 软件内`) and sound (`开 / 静`) switching |
+| `mods/win-alerts` | `1.4.0` | Invisible root `floating` event-driven agent watcher (zero polling while visible), CJK/English snippet extractor (`words.js`), mode & audio sync, and native C# `src/HerdrNotifier.cs` (`580×214` DIP card) |
+| `mods/toast-alerts` | `1.0.0` (`cloned_from: toast 0.1.20`) | Suppresses duplicate in-app `agent.focus` toasts based on active mode and forwards direct push events to `win-alerts`, while keeping error/save/login notices visible |
+| `mods/sheet-tabs-alerts` | `1.0.0` (`cloned_from: sheet-tabs 0.1.20`) | Compact top-right tab bar pills (`桌面 / 智能 / 内置` & `音开 / 静音`) for Herdr `0.1.20+` Sheet UI |
+| `mods/workspace-status-pm` | `1.0.0` (`cloned_from: workspace-status 0.1.18`) | Legacy bottom status bar pills for Herdr `0.1.18` layouts |
 
 ---
 
@@ -168,13 +170,12 @@ No. Notifications are suppressed whenever Herdr is focused and you are on that a
 
 ## Related Herdr Mods / 同系列插件
 
-All three repositories share the same non-destructive `workspace.json` merge convention — install individually or combine all three:
+Both repositories share the same non-destructive `workspace.json` merge convention — install individually or combine them:
 
 | Repository | What It Adds |
 |---|---|
-| **[herdr-markdown-editor](https://github.com/underdmpd/herdr-markdown-editor)** | Split-pane file editor, rendered Markdown preview & `Ctrl+Click` terminal file paths (local + SSH) |
-| **[herdr-pane-manager](https://github.com/underdmpd/herdr-pane-manager)** | 100% lossless cross-tab & cross-space pane drag-and-drop, split-to-tab, swap & `Ctrl+Shift+M` workbench |
-| **[herdr-windows-alerts](https://github.com/underdmpd/herdr-windows-alerts)** *(this repo)* | Native Windows 11 desktop task alerts with click-to-focus exact Tab, DND popup fallback & audio sync |
+| **[herdr-markdown-editor](https://github.com/underdmpd/herdr-markdown-editor)** | Split-pane file editor, rendered Markdown & native image preview, and `Ctrl+Click` terminal file paths (local + WSL + SSH) |
+| **[herdr-windows-alerts](https://github.com/underdmpd/herdr-windows-alerts)** *(this repo)* | Native Windows 11 desktop task alerts with event-driven watcher, click-to-focus exact Tab, large desktop cards & audio sync |
 
 ## License
 

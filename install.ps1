@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Install herdr-windows-alerts (win-alerts, toast-alerts, workspace-status-pm) and build HerdrNotifier.exe on Windows 11.
-  Safely merges into your personal layout without overwriting other installed mods.
+  Install herdr-windows-alerts (win-alerts, toast-alerts, sheet-tabs-alerts, workspace-status-pm) and build HerdrNotifier.exe on Windows 11.
+  Supports both Herdr 0.1.20+ Sheet UI (`sheet-tabs`) and legacy 0.1.18 (`workspace-status`) layouts without overwriting other installed mods.
 #>
 param(
   [string]$AppHome = (Join-Path $env:USERPROFILE ".config\herdr-app"),
@@ -39,7 +39,7 @@ function Copy-ModSafely([string]$Name) {
 }
 
 Write-Host "Installing herdr-windows-alerts into $AppHome ..." -ForegroundColor Cyan
-foreach ($m in @("win-alerts", "toast-alerts", "workspace-status-pm")) {
+foreach ($m in @("win-alerts", "toast-alerts", "sheet-tabs-alerts", "workspace-status-pm")) {
   Copy-ModSafely $m
 }
 
@@ -62,7 +62,9 @@ $layoutObj = $rawLayout | ConvertFrom-Json
 function Patch-Tree($node) {
   if ($null -eq $node) { return }
   if ($node.PSObject.Properties['content'] -and $null -ne $node.content -and $node.content.PSObject.Properties['mod']) {
-    if ($node.content.mod -eq "workspace-status") {
+    if ($node.content.mod -eq "sheet-tabs") {
+      $node.content.mod = "sheet-tabs-alerts"
+    } elseif ($node.content.mod -eq "workspace-status") {
       $node.content.mod = "workspace-status-pm"
     }
   }
@@ -103,4 +105,4 @@ if (Test-Path $HerdrExe) {
   }
 }
 
-Write-Host "`nDone! Use the bottom status bar pills to toggle alert mode & sound anytime." -ForegroundColor Cyan
+Write-Host "`nDone! Use the top-right tab bar pills (0.1.20+ Sheet UI) or bottom status bar pills (0.1.18) to toggle alert mode & sound anytime." -ForegroundColor Cyan

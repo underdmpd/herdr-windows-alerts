@@ -8,11 +8,17 @@
 //                          (settings.json sounds.enabled follows window().active live!)
 //   - "inapp":             ONLY Herdr in-app toast + Herdr built-in sound (Windows popup stays off)
 //
-// Master sound toggle (`win-alerts.mute` / shared("win-alerts.sound")):
-//   - When sound is muted, BOTH Herdr built-in sound and Windows popup sound stay silent.
+// Event-driven architecture (ZERO constant polling):
+//   - While the Herdr window is visible: `render(cx)` fires reactively whenever agents(), terminals(),
+//     focused(), window(), or shared() change — zero timers run at all!
+//   - While the Herdr window is minimized/hidden (`window()?.visible === false`): GPUI pauses render(),
+//     so an on-demand fallback timer runs ONLY while hidden AND at least one agent is currently active
+//     (working/blocked), and stops immediately once all agents settle or the window becomes visible again.
+//   - Also reacts to `toast-alerts` intercepting Herdr core's native `agent.focus` notification via
+//     `shared("win-alerts.toastEvent")`, providing a direct push signal from Herdr core.
 //
 // Draws nothing (mounted as an invisible root floating block in workspace.json).
-// Never uses setTimeout / setInterval (uses cx.timer.every / cx.timer.after).
+// Never uses setTimeout / setInterval (uses cx.timer.every only on demand when hidden).
 
 import { View, div } from "gpui-kit";
 import {
@@ -46,13 +52,14 @@ const DEFAULT_SETTINGS = {
   mode: "windows",
   alerts: { blocked: true, done: true },
   sound: true,
-  popup: "auto", // "auto" (shows floating banner when Windows DND/Focus Assist hides Toast) | "always" | "off"
-  durationMs: 9000,
+  popup: "always", // "always" (reliable primary-screen floating card + silent Action Center history) | "auto" | "off"
+  durationMs: 10000,
 };
 
 const BUSY = new Set(["working", "blocked"]);
-const CHECK_MS = 500;
+const HIDDEN_POLL_MS = 1000;
 const SCREEN_LINES = 80;
+const DEDUP_WINDOW_MS = 3000;
 
 function validMode(m) {
   return MODES.includes(m) ? m : null;
@@ -60,7 +67,8 @@ function validMode(m) {
 
 // You are actively looking at an agent only when the Herdr window is focused AND its tab is active.
 function isLookingAt(agent) {
-  if (!window()?.active) return false;
+  const w = window();
+  if (!w?.active || w?.visible === false) return false;
   return focused()?.tab === agent?.tab;
 }
 
@@ -100,10 +108,16 @@ class WinAlerts extends View {
       durationMs: DEFAULT_SETTINGS.durationMs,
     };
     this.warned = false;
-    this.platform = window()?.platform;
+    this.platform = null;
+    this.windowsStarted = false;
     this.lastAppliedHerdrSound = null;
     this.syncingSound = false;
     this.pendingHerdrSound = null;
+    this.seen = new Map();
+    this.seenTerminal = new Map();
+    this.lastSentAt = new Map();
+    this.lastToastSeq = Number(shared("win-alerts.toastEvent")?.seq ?? 0);
+    this.hiddenTimer = null;
 
     // Resolve persisted mode & sound state immediately
     const initialMode =
@@ -121,56 +135,71 @@ class WinAlerts extends View {
     setShared("win-alerts.sound", initialSound);
     this.applyMode(initialMode, false, cx);
 
-    if (this.platform !== "windows") return;
-
-    this.helper = `${appHome()}\\mods\\win-alerts\\bin\\HerdrNotifier.exe`;
-    const current = agents() ?? [];
-    // Treat pre-existing agents at startup as already seen so we never spam on reload.
-    this.seen = new Map(current.map((a) => [a.address, a.status]));
-    this.lastSentAt = new Map();
-
-    cx.spawn(async () => {
-      this.settings = await loadSettings();
-      if (!validMode(this.readSaved("win-alerts.mode")) && !validMode(shared("win-alerts.mode"))) {
-        this.applyMode(this.settings.mode, false, cx);
-      }
-      if (this.readSavedBool("win-alerts.sound") === null && typeof shared("win-alerts.sound") !== "boolean") {
-        this.applySound(this.settings.sound, false, cx);
-      }
-      await this.syncHerdrSound();
-      try {
-        await exec(this.helper, ["register"], { timeout: 5000 });
-      } catch {}
-    });
-
-    // Listen for `herdr-app do win-alerts.<cmd>` and Command Palette / status bar commands.
-    cx.spawn(async () => {
+    // Always bind the command loop even if window() is momentarily null at startup!
+    // (In Herdr 0.1.20, layout reloads can invoke init() while window() is temporarily null.)
+    cx.spawn(async (acx) => {
       for (;;) {
         const cmd = await nextCommand();
+        this.ensureWindowsReady(acx);
         if (cmd === "test") {
           await this.sendTest();
         } else if (cmd === "cycle") {
           const cur = this.currentMode();
           const next = MODES[(MODES.indexOf(cur) + 1) % MODES.length];
-          this.applyMode(next, true, cx);
+          this.applyMode(next, true, acx);
         } else if (validMode(cmd)) {
-          this.applyMode(cmd, true, cx);
+          this.applyMode(cmd, true, acx);
         } else if (cmd === "mute") {
-          this.applySound(!this.soundEnabled(), true, cx);
+          this.applySound(!this.soundEnabled(), true, acx);
         } else if (cmd === "sound_on") {
-          this.applySound(true, true, cx);
+          this.applySound(true, true, acx);
         } else if (cmd === "sound_off") {
-          this.applySound(false, true, cx);
+          this.applySound(false, true, acx);
         } else if (cmd === "register") {
-          try {
-            await exec(this.helper, ["register"], { timeout: 5000 });
-          } catch {}
+          if (this.helper) {
+            try {
+              await exec(this.helper, ["register"], { timeout: 5000 });
+            } catch {}
+          }
         }
       }
     });
 
-    // Keep polling even when Herdr is minimized or behind other apps!
-    cx.timer.every(CHECK_MS, () => this.check(cx));
+    this.ensureWindowsReady(cx);
+  }
+
+  ensureWindowsReady(cx) {
+    if (this.windowsStarted) return true;
+    const w = window();
+    if (!w) return false;
+    this.platform = w.platform;
+    if (this.platform !== "windows") return false;
+
+    this.windowsStarted = true;
+    this.helper = `${appHome()}\\mods\\win-alerts\\bin\\HerdrNotifier.exe`;
+
+    // Seed pre-existing agents/terminals as already seen so reload never spams.
+    const currentAgents = agents() ?? [];
+    this.seen = new Map(currentAgents.map((a) => [a.address, a.status]));
+    const currentTerms = terminals() ?? [];
+    this.seenTerminal = new Map(currentTerms.map((t) => [t.address, t.status]));
+
+    if (cx) {
+      cx.spawn(async (acx) => {
+        this.settings = await loadSettings();
+        if (!validMode(this.readSaved("win-alerts.mode")) && !validMode(shared("win-alerts.mode"))) {
+          this.applyMode(this.settings.mode, false, acx);
+        }
+        if (this.readSavedBool("win-alerts.sound") === null && typeof shared("win-alerts.sound") !== "boolean") {
+          this.applySound(this.settings.sound, false, acx);
+        }
+        await this.syncHerdrSound();
+        try {
+          await exec(this.helper, ["register"], { timeout: 5000 });
+        } catch {}
+      });
+    }
+    return true;
   }
 
   readSaved(key) {
@@ -207,7 +236,8 @@ class WinAlerts extends View {
     const mode = this.currentMode();
     if (mode === "windows") return false;
     if (mode === "inapp") return true;
-    return Boolean(window()?.active);
+    const w = window();
+    return Boolean(w?.active && w?.visible !== false);
   }
 
   // Keep C:\Users\...\settings.json `sounds.enabled` synchronized cleanly without thrashing disk.
@@ -231,7 +261,6 @@ class WinAlerts extends View {
         if (cur !== target) {
           if (!obj.sounds || typeof obj.sounds !== "object") obj.sounds = {};
           obj.sounds.enabled = target;
-          // Pass `raw` as expected previous content for Herdr's optimistic CAS check!
           await writeTextFile(settingsPath, `${JSON.stringify(obj, null, 2)}\n`, raw);
         }
         this.lastAppliedHerdrSound = target;
@@ -251,7 +280,7 @@ class WinAlerts extends View {
     try {
       localStorage.setItem("win-alerts.mode", m);
     } catch {}
-    if (cx) {
+    if (cx && this.windowsStarted) {
       cx.spawn(async () => {
         await this.syncHerdrSound();
       });
@@ -281,7 +310,7 @@ class WinAlerts extends View {
     try {
       localStorage.setItem("win-alerts.sound", on ? "true" : "false");
     } catch {}
-    if (cx) {
+    if (cx && this.windowsStarted) {
       cx.spawn(async () => {
         await this.syncHerdrSound();
       });
@@ -303,51 +332,122 @@ class WinAlerts extends View {
   shouldSendWindowsAlert(agent) {
     const mode = this.currentMode();
     if (mode === "inapp") return false;
-    if (mode === "smart" && window()?.active) return false;
-    // Never notify when user is actively staring at this agent's tab.
+    const w = window();
+    if (mode === "smart" && w?.active && w?.visible !== false) return false;
     if (isLookingAt(agent)) return false;
     return true;
   }
 
+  // Only keep a slow fallback timer alive when the window is minimized/hidden AND there is
+  // at least one busy agent to watch (since GPUI pauses render() while minimized).
+  // When visible or no busy agents exist: 0 timers, 0 polling!
+  manageHiddenFallbackTimer(cx, hasBusyAgents) {
+    const w = window();
+    const needFallback = Boolean(w && w.visible === false && hasBusyAgents);
+    if (needFallback) {
+      if (!this.hiddenTimer && cx) {
+        this.hiddenTimer = cx.timer.every(HIDDEN_POLL_MS, (tcx) => {
+          this.check(tcx);
+        });
+      }
+    } else if (this.hiddenTimer) {
+      try {
+        this.hiddenTimer.cancel();
+      } catch {}
+      this.hiddenTimer = null;
+    }
+  }
+
+  // Handle direct push signal from `toast-alerts` when Herdr core posts an agent.focus alert.
+  checkToastSignal() {
+    const evt = shared("win-alerts.toastEvent");
+    if (!evt || typeof evt.seq !== "number" || evt.seq <= this.lastToastSeq) return;
+    this.lastToastSeq = evt.seq;
+    const addr = evt.terminal;
+    if (!addr) return;
+    const current = agents() ?? [];
+    const agent = current.find((a) => a.address === addr);
+    const kind = evt.kind === "blocked" ? "blocked" : "done";
+    if (!this.settings.alerts[kind]) return;
+    const synthetic = agent
+      ? { ...agent, status: kind }
+      : {
+          address: addr,
+          pane: evt.pane || "",
+          tab: evt.tab || "",
+          tab_name: evt.title || "",
+          space_name: "",
+          status: kind,
+          title: evt.title || addr,
+        };
+    if (!this.shouldSendWindowsAlert(synthetic)) return;
+    this.postAgent(synthetic, evt.body || null);
+  }
+
   check(cx) {
-    // In "smart" mode, keep Herdr's built-in sound synced with foreground/background transitions
-    // so there is never a double sound or delayed sound.
-    if (this.lastAppliedHerdrSound !== this.desiredHerdrSound()) {
+    if (!this.ensureWindowsReady(cx)) return;
+
+    // Keep Herdr's built-in sound synced on foreground/background transitions (for "smart" mode)
+    if (this.lastAppliedHerdrSound !== this.desiredHerdrSound() && cx) {
       cx.spawn(async () => {
         await this.syncHerdrSound();
       });
     }
 
+    // 1. Check direct push signal from toast-alerts first
+    this.checkToastSignal();
+
+    // 2. Reactively check live agent & terminal state transitions
     const current = agents() ?? [];
-    const subAgents = new Set(
-      (terminals() ?? []).filter((t) => t?.parent).map((t) => t.address),
-    );
+    const terms = terminals() ?? [];
+    const termMap = new Map(terms.map((t) => [t.address, t]));
+    const subAgents = new Set(terms.filter((t) => t?.parent).map((t) => t.address));
     const live = new Set();
+    let hasBusy = false;
 
     for (const a of current) {
       if (!a?.address) continue;
       live.add(a.address);
+      if (BUSY.has(a.status)) hasBusy = true;
+
       const before = this.seen.get(a.address);
+      const term = termMap.get(a.address);
+      const beforeTerm = this.seenTerminal.get(a.address);
       this.seen.set(a.address, a.status);
+      if (term) this.seenTerminal.set(a.address, term.status);
 
-      if (before === a.status || subAgents.has(a.address)) continue;
-      if (!this.settings.alerts[a.status]) continue;
+      if (subAgents.has(a.address)) continue;
 
-      if (a.status === "blocked") {
-        if (!this.shouldSendWindowsAlert(a)) continue;
-        this.postAgent(a);
-      } else if (a.status === "done") {
-        if (!BUSY.has(before) || !this.shouldSendWindowsAlert(a)) continue;
-        this.postAgent(a);
+      if (a.status === "blocked" && before !== "blocked") {
+        if (this.settings.alerts.blocked && this.shouldSendWindowsAlert(a)) {
+          this.postAgent(a);
+        }
+      } else if (a.status === "done" && before !== "done") {
+        if (BUSY.has(before) && this.settings.alerts.done && this.shouldSendWindowsAlert(a)) {
+          this.postAgent(a);
+        }
+      } else if (
+        // Edge-case fallback: agent jumped directly from working -> idle while terminals() shows "done"
+        a.status === "idle" &&
+        BUSY.has(before) &&
+        term?.status === "done" &&
+        beforeTerm !== "done"
+      ) {
+        if (this.settings.alerts.done && this.shouldSendWindowsAlert(a)) {
+          this.postAgent({ ...a, status: "done" });
+        }
       }
     }
 
     for (const addr of this.seen.keys()) {
       if (!live.has(addr)) {
         this.seen.delete(addr);
+        this.seenTerminal.delete(addr);
         this.lastSentAt.delete(addr);
       }
     }
+
+    this.manageHiddenFallbackTimer(cx, hasBusy);
   }
 
   async readScreen(address) {
@@ -360,8 +460,10 @@ class WinAlerts extends View {
   }
 
   async postPayload(payload) {
+    if (!this.helper) {
+      this.helper = `${appHome()}\\mods\\win-alerts\\bin\\HerdrNotifier.exe`;
+    }
     const reqId = `${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
-    // Write temp JSON directly in appHome() (ignored by Herdr's mods/ watcher).
     const tmpFile = `${appHome()}\\.win-alert-${reqId}.json`;
     const body = JSON.stringify({
       ...payload,
@@ -384,15 +486,17 @@ class WinAlerts extends View {
     }
   }
 
-  async postAgent(agent) {
-    // Prevent rapid double-toasts on flapping statuses within 1.5s.
+  async postAgent(agent, fallbackBody = null) {
     const now = Date.now();
     const prevAt = this.lastSentAt.get(agent.address) ?? 0;
-    if (now - prevAt < 1500) return;
+    if (now - prevAt < DEDUP_WINDOW_MS) return;
     this.lastSentAt.set(agent.address, now);
 
     const screen = await this.readScreen(agent.address);
     const payload = alertPayload(agent, screen);
+    if ((!screen || !screen.trim()) && fallbackBody) {
+      payload.message = fallbackBody;
+    }
     try {
       await this.postPayload(payload);
     } catch {}
@@ -417,7 +521,7 @@ class WinAlerts extends View {
       payload = {
         title: "Herdr 任务通知测试 — 已完成",
         tab: spaceName ? `点击跳转到 Tab: ${tabName} (${spaceName})` : `点击跳转到 Tab: ${tabName}`,
-        message: "弹窗与 Windows 提示音已同步，点我即可弹回 Herdr 并切到对应 Tab",
+        message: "已升级为事件驱动（前台 0 轮询）+ 主屏大号高对比卡片，点我即可弹回 Herdr 并切到对应 Tab",
         kind: "done",
         terminal: target.address || "",
         pane: target.pane || "",
@@ -433,7 +537,7 @@ class WinAlerts extends View {
       payload = {
         title: "Herdr 任务通知测试 — 已完成",
         tab: tb?.name ? `点击跳转到 Tab: ${tb.name}` : "点击弹回 Herdr",
-        message: "弹窗与 Windows 提示音已同步，点我即可弹回 Herdr 并切到对应 Tab",
+        message: "已升级为事件驱动（前台 0 轮询）+ 主屏大号高对比卡片，点我即可弹回 Herdr 并切到对应 Tab",
         kind: "done",
         terminal: pane?.terminal || "",
         pane: pane?.pane || "",
@@ -458,7 +562,21 @@ class WinAlerts extends View {
     }
   }
 
-  render() {
+  close() {
+    if (this.hiddenTimer) {
+      try {
+        this.hiddenTimer.cancel();
+      } catch {}
+      this.hiddenTimer = null;
+    }
+  }
+
+  // Reactive entry point: Herdr automatically calls render(cx) whenever agents(), terminals(),
+  // focused(), window(), or shared() change — zero polling while visible!
+  render(cx) {
+    if (!checking()) {
+      this.check(cx);
+    }
     return div();
   }
 }

@@ -1,32 +1,55 @@
-// Thin toast adapter cloned from Herdr 0.1.18 `toast`.
-// Cooperates with `win-alerts` via `shared("win-alerts.mode")`:
+// Thin toast adapter cloned from Herdr 0.1.20 `toast`.
+// Cooperates with `win-alerts` via `shared("win-alerts.mode")` and `shared("win-alerts.toastEvent")`:
 //   - "windows" (default): suppresses duplicate in-app agent task toasts (`action.name === "agent.focus"`)
-//     so ONLY the Windows desktop popup shows. Non-agent system toasts (errors, saves, pane-manager
-//     feedback, machine login notices) still show normally!
+//     and emits a direct push event to `win-alerts` so ONLY the Windows desktop popup shows.
+//     Non-agent system toasts (errors, saves, login notices) still show normally!
 //   - "smart": shows in-app toast when Herdr is in the foreground, and suppresses in-app toast when
 //     Herdr is in the background/minimized (where Windows desktop popup takes over).
 //   - "inapp": always shows Herdr's native in-app toast (while win-alerts stays quiet).
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, shared, window } from "herdr";
+import { props, closeOverlay, run, theme, shared, setShared, window } from "herdr";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
 function shouldSuppressAgentToast(p) {
-  // Only filter Herdr core's agent finished / needs-you alerts (always have action.name === "agent.focus").
-  // Never suppress errors, file save confirmations, pane-manager notices, or login prompts.
   if (p?.action?.name !== "agent.focus") return false;
   const mode = shared("win-alerts.mode") || "windows";
   if (mode === "windows") return true;
-  if (mode === "smart") return !window()?.active;
+  if (mode === "smart") return !(window()?.active && window()?.visible !== false);
   return false;
 }
 
 export default class ToastAlerts extends View {
+  init() {
+    this.forwarded = false;
+  }
+
+  forwardToWinAlerts(p) {
+    if (this.forwarded) return;
+    this.forwarded = true;
+    const terminal = p?.action?.args?.terminal;
+    if (!terminal) return;
+    const prevSeq = Number(shared("win-alerts.toastEvent")?.seq ?? 0);
+    const kind =
+      p?.level === "error" || p?.level === "warning" || /need|block|wait|input|confirm|确认/i.test(String(p?.title ?? ""))
+        ? "blocked"
+        : "done";
+    setShared("win-alerts.toastEvent", {
+      seq: prevSeq + 1,
+      terminal,
+      title: String(p?.title ?? ""),
+      body: String(p?.body ?? ""),
+      kind,
+      at: Date.now(),
+    });
+  }
+
   render() {
     const p = props() ?? {};
     if (shouldSuppressAgentToast(p)) {
+      this.forwardToWinAlerts(p);
       closeOverlay(p.overlay);
       return div();
     }

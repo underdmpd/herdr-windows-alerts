@@ -1,0 +1,10 @@
+{
+  "name": "sheet-tabs-alerts",
+  "version": "1.0.0",
+  "title": "Sheet Tabs (Windows Alerts Toggles)",
+  "place": "none",
+  "cloned_from": {
+    "mod": "sheet-tabs",
+    "version": "0.1.20"
+  }
+}

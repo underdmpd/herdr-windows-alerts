@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 Get-Process HerdrNotifier -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 & $Csc `
-  /nologo /optimize+ /target:winexe `
+  /nologo /optimize+ /utf8output /codepage:65001 /target:winexe `
   "/r:$NetDir\System.Runtime.dll" `
   "/r:$NetDir\System.Runtime.WindowsRuntime.dll" `
   "/r:$NetDir\System.Web.Extensions.dll" `
